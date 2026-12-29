@@ -116,7 +116,7 @@ local options = {
 }
 
 local function start(self)
-	if db.locked then return end
+	if db.locked or InCombatLockdown() then return end
 	self:StartMoving()
 	self.moving = true
 end
@@ -127,6 +127,7 @@ local function finish(self)
 	self:StopMovingOrSizing()
 	local x, y = self:GetCenter()
 	local mx, my = Minimap:GetCenter()
+	if not (mx and my and x and y) then return end
 	local dx, dy = mx - x, my - y
 	self:ClearAllPoints()
 	self:SetPoint("CENTER", Minimap, "CENTER", -dx, -dy)
@@ -143,7 +144,7 @@ local defaults = {
 		enabled = false
 	}
 }
-local coordFrame, xcoords, ycoords
+local coordFrame, xcoords, ycoords, stockCoords, defaultFontSize
 function mod:OnInitialize()
 	self.db = parent.db:RegisterNamespace(modName, defaults)
 	db = self.db.profile
@@ -170,45 +171,70 @@ function mod:OnInitialize()
 	ycoords:SetJustifyH("LEFT")
 	
 	coordFrame:SetMovable(true)
-	coordFrame:EnableMouse()
+	coordFrame:EnableMouse(true)
 	coordFrame.sexyMapIgnore = true
 
 	coordFrame:SetScript("OnMouseDown", start)
 	coordFrame:SetScript("OnMouseUp", finish)
 	
-	self:UpdateCoords()
-	self:Update()
-	parent:RegisterModuleOptions(modName, options, modName)
+	defaultFontSize = select(2, xcoords:GetFont())
+	coordFrame:Hide()
+	self:RefreshProfile()
+	parent:RegisterModuleOptions(modName, options, L["Coordinates"])
+end
+
+function mod:RefreshProfile()
+	db = self.db.profile
+	self:SetEnabledState(db.enabled)
 end
 
 function mod:OnEnable()
 	db = self.db.profile
-	if not db.enabled then
-		parent:DisableModule(modName)
-		return
-	end
-	if db.x then
-		coordFrame:ClearAllPoints()
+	coordFrame:ClearAllPoints()
+	if db.x and db.y then
 		coordFrame:SetPoint("CENTER", Minimap, "CENTER", -db.x, -db.y)
 	else
 		coordFrame:SetPoint("CENTER", Minimap, "BOTTOM")
 	end
 	
-	coordFrame:Show()
-	self.updateTimer = self:ScheduleRepeatingTimer("UpdateCoords", 0.05)
-	-- parent:GetModule("Buttons"):MakeMovable(coordFrame)
+	local container = MinimapCluster.MinimapContainer
+	if container and container.PlayerCoords and container.PlayerCoords:IsShown() then
+		stockCoords = container.PlayerCoords
+		stockCoords:Hide()
+	end
+	self:Update()
+	self:UpdateCoords()
+	self.updateTimer = self:ScheduleRepeatingTimer("UpdateCoords", 0.1)
 end
 
 function mod:OnDisable()
 	self:CancelTimer(self.updateTimer, true)
+	finish(coordFrame)
 	coordFrame:Hide()
+	if stockCoords then
+		stockCoords:Show()
+		stockCoords = nil
+	end
 end
 
 function mod:UpdateCoords()
-	local x, y = GetPlayerMapPosition("player")
-	xcoords:SetText(("%2.1f, "):format(x*100))
-	ycoords:SetText(("%2.1f"):format(y*100))
-	-- , %2.1f"):format(x*100,y*100))
+	local x, y
+	if C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
+		local map = C_Map.GetBestMapForUnit("player")
+		local pos = map and C_Map.GetPlayerMapPosition(map, "player")
+		if pos then x, y = pos:GetXY() end
+	elseif GetPlayerMapPosition then
+		x, y = GetPlayerMapPosition("player")
+	end
+	if not x or not y or x < 0 or y < 0 or x > 1 or y > 1 or (x == 0 and y == 0) then
+		xcoords:SetText("")
+		ycoords:SetText("")
+		coordFrame:Hide()
+		return
+	end
+	if self:IsEnabled() then coordFrame:Show() end
+	xcoords:SetFormattedText("%2.1f, ", x * 100)
+	ycoords:SetFormattedText("%2.1f", y * 100)
 end
 
 function mod:Update()
@@ -228,17 +254,17 @@ function mod:Update()
 		ycoords:SetTextColor(c.r or 1, c.g or 1, c.b or 1, c.a or 1)
 	end
 	
-	if db.fontSize then
+	if db.fontSize or defaultFontSize then
 		local f, s, flags = xcoords:GetFont()
-		xcoords:SetFont(f, db.fontSize, flags)
-		ycoords:SetFont(f, db.fontSize, flags)
+		xcoords:SetFont(f, db.fontSize or defaultFontSize, flags)
+		ycoords:SetFont(f, db.fontSize or defaultFontSize, flags)
 	end
 	
 	local pt = xcoords:GetText()
 	xcoords:SetText(("%2.1f,  %2.1f"):format(22.222,22.222))
 	coordFrame:SetWidth(xcoords:GetStringWidth() * 1.2)
 	coordFrame:SetHeight(xcoords:GetStringHeight() + 10)
-	xcoords:SetText(pt)
+	xcoords:SetText(pt or "")
 end
 
 function mod:ResetPosition()

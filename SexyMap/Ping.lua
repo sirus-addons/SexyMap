@@ -21,6 +21,7 @@ local options = {
 			end,
 			set = function(info, v)
 				db.showPing = v
+				if not v then pingFrame:Hide() end
 			end,
 			disabled = false,
 		},
@@ -30,6 +31,7 @@ local options = {
 			name = L["Show inside chat"],
 			set = function(info, v)
 				db.showAt = "chat"
+				pingFrame:Hide()
 			end,
 			get = function(info)
 				return db.showAt == "chat" and true or false
@@ -59,7 +61,7 @@ function mod:OnInitialize()
 	self.db = parent.db:RegisterNamespace(modName, defaults)
 	db = self.db.profile
 	parent:RegisterModuleOptions(modName, options, modName)
-	pingFrame = CreateFrame("Frame", "SexyMapPingFrame", MinimapPing)
+	pingFrame = CreateFrame("Frame", "SexyMapPingFrame", Minimap)
 	pingFrame:SetBackdrop({
 		bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
 		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -71,7 +73,8 @@ function mod:OnInitialize()
 	pingFrame:SetBackdropBorderColor(0,0,0,0.6)
 	pingFrame:SetHeight(20)
 	pingFrame:SetWidth(100)
-	pingFrame:SetPoint("TOP", MinimapPing, "BOTTOM", 0, 15)
+	pingFrame.sexyMapIgnore = true
+	pingFrame:SetPoint("BOTTOM", Minimap, "BOTTOM", 0, 24)
 	pingFrame:SetFrameStrata("HIGH")
 	pingFrame.name = pingFrame:CreateFontString(nil, nil, "GameFontNormalSmall")
 	pingFrame.name:SetAllPoints()
@@ -84,20 +87,35 @@ function mod:OnEnable()
 end
 
 -- MINIMAP_PING can fire twice at the same time, just a simple way of throttling it
-local lastX, lastY
-function mod:MINIMAP_PING(self, unit, x, y)
-	if( db.showPing and lastX ~= x and lastY ~= y ) then
-		lastX, lastY = x, y
-		
-		local color = RAID_CLASS_COLORS[select(2, UnitClass(unit))]
-		if db.showAt == "chat" then
-			DEFAULT_CHAT_FRAME:AddMessage(("Ping: |cFF%02x%02x%02x%s|r"):format(color.r * 255, color.g * 255, color.b * 255, UnitName(unit)))
-			pingFrame:Hide()
-		else
-			pingFrame.name:SetFormattedText("|cFF%02x%02x%02x%s|r", color.r * 255, color.g * 255, color.b * 255, UnitName(unit))
-			pingFrame:SetWidth(pingFrame.name:GetStringWidth() + 14)
-			pingFrame:SetHeight(pingFrame.name:GetStringHeight() + 10)
-			pingFrame:Show()
-		end
+function mod:OnDisable()
+	pingFrame:Hide()
+end
+
+local function update(self)
+	local remaining = self.expires - GetTime()
+	if remaining <= 0 then
+		self:Hide()
+	else
+		self:SetAlpha(math.min(1, remaining / (MINIMAPPING_FADE_TIMER or 0.5)))
+	end
+end
+
+function mod:MINIMAP_PING(event, unit)
+	if not db.showPing or not unit then return end
+	local name = UnitName(unit)
+	if not name then return end
+	local _, class = UnitClass(unit)
+	local color = RAID_CLASS_COLORS[class] or NORMAL_FONT_COLOR
+	local text = ("|cFF%02x%02x%02x%s|r"):format(color.r * 255, color.g * 255, color.b * 255, name)
+	if db.showAt == "chat" then
+		DEFAULT_CHAT_FRAME:AddMessage("Ping: " .. text)
+	else
+		pingFrame.name:SetText(text)
+		pingFrame:SetWidth(pingFrame.name:GetStringWidth() + 14)
+		pingFrame:SetHeight(pingFrame.name:GetStringHeight() + 10)
+		pingFrame.expires = GetTime() + (MINIMAPPING_TIMER or 5.5)
+		pingFrame:SetAlpha(1)
+		pingFrame:SetScript("OnUpdate", update)
+		pingFrame:Show()
 	end
 end

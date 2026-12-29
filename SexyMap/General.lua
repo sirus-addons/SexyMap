@@ -56,7 +56,7 @@ local options = {
 			end,
 			set = function(info, v)
 				db.clamp = v
-				MinimapCluster:SetClampedToScreen(v)
+				mod:Update()
 			end
 		},
 		scale = {
@@ -123,19 +123,29 @@ function mod:OnInitialize()
 	db = self.db.profile
 	parent:RegisterModuleOptions("Movers", options, "Movers")
 	
-	MinimapBorderTop:Hide()
 	if not EditModeManagerFrame then
 		Minimap:RegisterForDrag("LeftButton")
 		MinimapZoneTextButton:RegisterForDrag("LeftButton")
 	end
 	self:SetLock(db.lock)
 	
-	self:SecureHook(UpdateContainerFrameAnchors and "UpdateContainerFrameAnchors" or "updateContainerFrameAnchors", "CreateMoversAndSetMovables")
+end
+
+function mod:OnDisable()
+	if self.headerAlpha and MinimapBorderTop:GetAlpha() == 0 then
+		MinimapBorderTop:SetAlpha(self.headerAlpha)
+	end
+	self.headerAlpha = nil
 end
 
 function mod:OnEnable()
 	db = self.db.profile
-	MinimapCluster:SetClampedToScreen(db.clamp)
+	self.headerAlpha = MinimapBorderTop:GetAlpha()
+	MinimapBorderTop:SetAlpha(0)
+	if UpdateContainerFrameAnchors or updateContainerFrameAnchors then
+		self:SecureHook(UpdateContainerFrameAnchors and "UpdateContainerFrameAnchors" or "updateContainerFrameAnchors", "CreateMoversAndSetMovables")
+	end
+	self:RegisterEvent("PLAYER_REGEN_ENABLED", "Refresh")
 	self:SetLock(db.lock)
 	self:Update()
 	if not _G.Capping then
@@ -149,7 +159,7 @@ function mod:OnEnable()
 end
 
 function mod:UPDATE_WORLD_STATES()
-	for i = 1, NUM_EXTENDED_UI_FRAMES do
+	for i = 1, NUM_EXTENDED_UI_FRAMES or 0 do
 		local name = "WorldStateCaptureBar"..i
 		local f = _G[name]
 		if f and not movables[name] then
@@ -164,12 +174,15 @@ mod.movables = movables
 do
 	local function start(self)
 		local f = self:GetParent()
-		local x, y = f:GetLeft(), f:GetBottom()
+		if InCombatLockdown() then return end
+		self.moving = true
 		f:StartMoving()
 		f:SetClampedToScreen(false)
 	end
 
 	local function stop(self)
+		if not self.moving then return end
+		self.moving = nil
 		local f = self:GetParent()
 		f:StopMovingOrSizing()
 		
@@ -184,9 +197,10 @@ do
 	end
 
 	function mod:CreateMoversAndSetMovables()
+		if InCombatLockdown() then return end
 		for frame, text in pairs(movables) do
 			local pf = _G[frame]
-			if pf then
+			if pf and not pf:IsProtected() then
 				local name = "SexyMapMover" .. frame
 				local f = _G[name]
 				if not f then
@@ -224,7 +238,7 @@ do
 					f:Hide()
 				end
 				
-				if db.framePositions[frame] then
+				if db.framePositions[frame] and db.framePositions[frame].x and db.framePositions[frame].y then
 					local x, y = db.framePositions[frame].x, db.framePositions[frame].y
 					pf:ClearAllPoints()
 					pf:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, y)					
@@ -245,7 +259,14 @@ do
 		MinimapCluster:StopMovingOrSizing()
 	end
 	
+	function mod:Refresh()
+		self:Update()
+		self:CreateMoversAndSetMovables()
+	end
+
 	function mod:Update()
+		if InCombatLockdown() then return end
+		MinimapCluster:SetClampedToScreen(db.clamp)
 		MinimapCluster:SetScale(db.scale or 1)
 		-- MinimapCluster:SetAlpha(db.alpha or 1)
 	end
@@ -267,10 +288,11 @@ do
 	end
 	
 	function mod:SetMovers()
+		if InCombatLockdown() then return end
 		local v = db.movers
 		if v then
 			for _, f in ipairs(movers) do
-				f.showParent = not not f:GetParent():IsVisible()		-- convert nil -> false
+				if f.showParent == nil then f.showParent = not not f:GetParent():IsShown() end
 				f:GetParent():Show()
 				f:Show()
 			end	

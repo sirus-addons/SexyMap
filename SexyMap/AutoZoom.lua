@@ -22,9 +22,7 @@ local options = {
 			end,
 			set = function(info, v)
 				db.autoZoom = v
-				if v == 0 then
-					mod:CancelTimer(mod.timer, true)
-				end
+				mod:SetZoom()
 			end
 		}
 	}	
@@ -41,17 +39,20 @@ end
 
 function mod:OnEnable()
 	db = self.db.profile
+	self.timer = nil
 	self:SecureHook(Minimap, "SetZoom")
 end
 
 function mod:SetZoom()
-	if db.autoZoom > 0 then
-		self:CancelTimer(self.timer, true)
+	self:CancelTimer(self.timer, true)
+	self.timer = nil
+	if db.autoZoom > 0 and Minimap:GetZoom() > 0 then
 		self.timer = self:ScheduleTimer("ZoomOut", db.autoZoom)
 	end
 end
 
 function mod:ZoomOut()
+	self.timer = nil
 	if Minimap:GetZoom() > 0 then
 		Minimap:SetZoom(0)
 		MinimapZoomOut:Disable()

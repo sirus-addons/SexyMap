@@ -6,7 +6,7 @@ local db
 local textures = {}
 local texturePool = {}
 local rotateTextures = {}
-local defaultSize = 180
+local defaultSize = 180 * Minimap:GetWidth() / 140
 local rotFrame = CreateFrame("Frame")
 local MinimapBackdrop
 local media = LibStub("LibSharedMedia-3.0")
@@ -70,6 +70,26 @@ local function RotateTexture(self, inc, set)
 			0.5 + s, 0.5 - c
 		)
 	end
+end
+
+local function OpenTexBrowser()
+	if not IsAddOnLoaded("TexBrowser") then
+		local unit = UnitName("player")
+		local name = GetAddOnInfo("TexBrowser")
+		if not unit or not name then return end
+		for i = 1, GetNumAddOns() do
+			if GetAddOnInfo(i) == name then
+				local disabled = GetAddOnEnableState(unit, i) == 0
+				if disabled then EnableAddOn(i, unit) end
+				local ok, loaded = pcall(LoadAddOn, i)
+				if disabled then DisableAddOn(i, unit) end
+				if not ok then error(loaded, 0) end
+				if not loaded then return end
+				break
+			end
+		end
+	end
+	if TexBrowser and TexBrowser.OnEnable then TexBrowser:OnEnable() end
 end
 
 local selectedPreset
@@ -208,13 +228,7 @@ local options = {
 												end
 											end,
 											order = 11,
-											func = function()
-												if not IsAddOnLoaded("TexBrowser") then
-													EnableAddOn("TexBrowser")
-													LoadAddOn("TexBrowser")
-												end
-												TexBrowser:OnEnable()
-											end,
+											func = OpenTexBrowser,
 											disabled = function()
 												return GetAddOnInfo("TexBrowser") == nil
 											end
@@ -334,13 +348,7 @@ local options = {
 												end
 											end,
 											order = 21,
-											func = function()
-												if not IsAddOnLoaded("TexBrowser") then
-													EnableAddOn("TexBrowser")
-													LoadAddOn("TexBrowser")
-												end
-												TexBrowser:OnEnable()
-											end,
+											func = OpenTexBrowser,
 											disabled = function()
 												return GetAddOnInfo("TexBrowser") == nil
 											end
@@ -427,7 +435,6 @@ local options = {
 						return selectedPreset
 					end,
 					set = function(info, v)
-						selectedPreset = v
 						mod:ApplyPreset(v)
 					end
 				},
@@ -450,6 +457,7 @@ local options = {
 					set = function(info, v)
 						mod.db.global.userPresets[v] = nil
 						userPresets[v] = nil
+						if selectedPreset == v then selectedPreset = nil end
 						presets[v] = parent.borderPresets[v] and v or nil
 					end
 				},
@@ -527,13 +535,7 @@ local borderOptions = {
 			end
 		end,
 		order = 52,
-		func = function()
-			if not IsAddOnLoaded("TexBrowser") then
-				EnableAddOn("TexBrowser")
-				LoadAddOn("TexBrowser")
-			end
-			TexBrowser:OnEnable()
-		end,
+		func = OpenTexBrowser,
 		disabled = function()
 			return GetAddOnInfo("TexBrowser") == nil
 		end
@@ -574,8 +576,8 @@ local borderOptions = {
 		set = function(info, v)
 			local tex = getTextureAndDB(info)
 			tex.settings.scale = v
-			tex:SetWidth(defaultSize * v)
-			tex:SetHeight(defaultSize * v)
+			tex:SetWidth((tex.settings.width or defaultSize) * v)
+			tex:SetHeight((tex.settings.height or defaultSize) * v)
 		end
 	},
 	rotation = {
@@ -801,7 +803,7 @@ function mod:OnInitialize()
 	-- Minimap:SetFrameStrata("LOW")
 	MinimapBackdrop = CreateFrame("Frame", "SexyMapMinimapBackdrop", Minimap)
 	MinimapBackdrop:SetFrameStrata("BACKGROUND")
-	MinimapBackdrop:SetFrameLevel(MinimapBackdrop:GetFrameLevel() - 1)
+	MinimapBackdrop:SetFrameLevel(math.max(0, MinimapBackdrop:GetFrameLevel() - 1))
 	MinimapBackdrop:SetPoint("CENTER")
 	MinimapBackdrop:SetWidth(Minimap:GetWidth())
 	MinimapBackdrop:SetHeight(Minimap:GetHeight())
@@ -819,9 +821,7 @@ local function updateRotations(self, t)
 				RotateTexture(k, v)
 			end
 		end
-		while totalTime > updateTime do
-			totalTime = totalTime - updateTime
-		end
+		totalTime = totalTime % updateTime
 	end
 end
 
@@ -830,21 +830,19 @@ function mod:OnEnable()
 	self:Update()
 	rotFrame:SetScript("OnUpdate", updateRotations)
 	
-	if db.applyPreset then
-		self:Clear()
-		self:ApplyPreset(db.applyPreset)
-		db.applyPreset = false
-	else
-		for _, v in ipairs(db.borders) do
-			self:CreateBorderFromParams(v)
-		end
+	local applied = db.applyPreset and #db.borders == 0 and self:ApplyPreset(db.applyPreset)
+	db.applyPreset = false
+	if not applied then
+		for _, v in ipairs(db.borders) do self:CreateBorderFromParams(v) end
 	end
-	
+
 	self:RebuildPresets()
 	self:UpdateBackdrop()
 end
 
 function mod:RebuildPresets()
+	wipe(userPresets)
+	wipe(presets)
 	for k, v in pairs(self.db.global.userPresets) do
 		userPresets[k] = k
 		presets[k] = k
@@ -854,32 +852,39 @@ function mod:RebuildPresets()
 	end	
 end
 
+local function releaseTextures()
+	for key in pairs(options.args.currentGroup.args.borders.args) do
+		if key ~= "default" then options.args.currentGroup.args.borders.args[key] = nil end
+	end
+	for key, tex in pairs(textures) do
+		tinsert(texturePool, tex)
+		tex:Hide()
+		tex.settings = nil
+		textures[key] = nil
+	end
+	wipe(rotateTextures)
+end
+
+function mod:OnDisable()
+	rotFrame:SetScript("OnUpdate", nil)
+	releaseTextures()
+	selectedPreset = nil
+	MinimapBackdrop:Hide()
+end
+
 function mod:Clear()
-	for k, v in pairs(options.args.currentGroup.args.borders.args) do
-		if k ~= "default" then
-			-- Leaky, but we don't care too much
-			options.args.currentGroup.args.borders.args[k] = nil
-		end
-	end
-	
-	db.borders = {}	-- leaky
-	db.backdrop = deepCopyHash(defaults.profile.backdrop)	-- leaky
-	
-	for k, v in pairs(textures) do
-		tinsert(texturePool, v)
-		v:Hide()
-		textures[k] = nil
-	end
-	for k, v in pairs(rotateTextures) do
-		rotateTextures[k] = nil
-	end
+	releaseTextures()
+	db.borders = {}
+	db.backdrop = deepCopyHash(defaults.profile.backdrop)
+	selectedPreset = nil
 	self:UpdateBackdrop()
 end
 
-function mod:ApplyPreset(preset)
-	local preset = self.db.global.userPresets[preset] or parent.borderPresets[preset]
-	self:Clear()
-	
+function mod:ApplyPreset(name)
+	local preset = self.db.global.userPresets[name] or parent.borderPresets[name]
+	if not preset or type(preset.borders) ~= "table" then return false end
+	releaseTextures()
+	selectedPreset = name
 	db.borders = deepCopyHash(preset.borders)
 	db.backdrop = preset.backdrop and deepCopyHash(preset.backdrop) or deepCopyHash(defaults.profile.backdrop)
 	
@@ -892,6 +897,7 @@ function mod:ApplyPreset(preset)
 	end
 	
 	self:UpdateBackdrop()
+	return true
 end
 
 function mod:NewBorder(name)
@@ -913,14 +919,13 @@ local inc = 0
 function mod:CreateBorderFromParams(t)
 	inc = inc + 1
 	local tex = tremove(texturePool) or Minimap:CreateTexture()
-	tex:SetWidth(t.width or defaultSize)
-	tex:SetHeight(t.height or defaultSize)
+	tex:ClearAllPoints()
 	tex:SetTexture(t.texture)
 	tex:SetBlendMode(t.blendMode or "ADD")
 	tex:SetVertexColor(t.r or 1, t.g or 1, t.b or 1, t.a or 1)
 	tex:SetPoint("CENTER", Minimap, "CENTER", t.hNudge or 0, t.vNudge or 0)
-	tex:SetWidth(defaultSize * (t.scale or 1))
-	tex:SetHeight(defaultSize * (t.scale or 1))
+	tex:SetWidth((t.width or defaultSize) * (t.scale or 1))
+	tex:SetHeight((t.height or defaultSize) * (t.scale or 1))
 	tex:SetDrawLayer(t.drawLayer or "ARTWORK")
 	
 	tex.rotSpeed = t.rotSpeed or 0

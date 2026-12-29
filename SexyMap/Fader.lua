@@ -1,6 +1,6 @@
 local parent = SexyMap
 local modName = "Fader"
-local mod = SexyMap:NewModule(modName, "AceTimer-3.0", "AceHook-3.0")
+local mod = SexyMap:NewModule(modName)
 local L = LibStub("AceLocale-3.0"):GetLocale("SexyMap")
 local db
 
@@ -19,7 +19,7 @@ local options = {
 			end,
 			set = function(info, v)
 				db.enabled = v
-				return v and mod:Enable() or mod:Disable()
+				if v then mod:Enable() else mod:Disable() end
 			end,
 			disabled = false,
 			order = 1,
@@ -37,7 +37,7 @@ local options = {
 			end,
 			set = function(info, v)
 				db.normalOpacity = math.max(0.0001, v)
-				MinimapCluster:SetAlpha(v)
+				mod:UpdateOpacity(parent.checkExit)
 			end,
 			order = 2
 		},
@@ -53,6 +53,7 @@ local options = {
 			end,
 			set = function(info, v)
 				db.hoverOpacity = math.max(0.0001, v)
+				mod:UpdateOpacity(parent.checkExit)
 			end,
 			order = 3
 		},
@@ -69,104 +70,35 @@ local defaults = {
 function mod:OnInitialize()
 	self.db = parent.db:RegisterNamespace(modName, defaults)
 	parent:RegisterModuleOptions(modName, options, modName)
+	self:RefreshProfile()
+end
+
+function mod:RefreshProfile()
 	db = self.db.profile
 	self:SetEnabledState(db.enabled)
 end
 
-do
-	local faderFrame = CreateFrame("Frame")
-	local fading = {}
-	local fadeTarget = 0
-	local fadeTime
-	local totalTime = 0
-	
-	local function fade(self, t)
-		totalTime = totalTime + t
-		local pct = min(1, totalTime / fadeTime)
-		local total = 0
-		for k, v in pairs(fading) do
-			local alpha = v + ((fadeTarget - v) * pct)
-			total = total + 1
-			if not k.SetAlpha then
-				parent:Print("No SetAlpha for", k:GetName())
-			end
-			
-			k:SetAlpha(alpha)
-			k:Show()
-			if pct == 1 then
-				fading[k] = nil
-				total = total - 1
-				if fadeTarget == 0 then
-					k:Hide()
-				end
-			end
-		end
-		
-		if total == 0 then
-			faderFrame:SetScript("OnUpdate", nil)
-		end
-	end
-	
-	local function startFade(f, t, to)
-		fading[f] = f:GetAlpha()
-		fadeTarget = to
-		fadeTime = t or 0.2
-		totalTime = 0
-		faderFrame:SetScript("OnUpdate", fade)
-	end
-
-	function mod:OnEnable()
-		self:HookAll(MinimapCluster, "OnEnter", MinimapCluster:GetChildren())
-		if not self:IsHooked(Minimap, "OnEnter") then
-			self:SecureHookScript(Minimap, "OnEnter")
-		end
-		startFade(MinimapCluster, 0.2, db.normalOpacity)
-	end
-
-	function mod:OnDisable()
-		self:UnhookAll(MinimapCluster, "OnEnter", MinimapCluster:GetChildren())
-		startFade(MinimapCluster, 0.2, 1)
-		self:CancelTimer(self.checkExit, true)
-		self.checkExit = nil
-	end
-
-	function mod:OnEnter()
-		if self.checkExit then return end
-		self.checkExit = self:ScheduleRepeatingTimer("CheckExited", 0.1)
-		startFade(MinimapCluster, 0.2, db.hoverOpacity)
-	end
-
-	function mod:OnLeave()
-		self:CancelTimer(self.checkExit, true)
-		self.checkExit = nil
-		startFade(MinimapCluster, 0.2, db.normalOpacity)
-	end
-	
-	function mod:CheckExited()
-		local f = GetMouseFocus()
-		if f then
-			local p = f:GetParent()
-			while(p and p ~= UIParent) do
-				if p == MinimapCluster then return true end
-				p = p:GetParent()
-			end
-			self:OnLeave()
-		end
-	end
+local fader = CreateFrame("Frame")
+local from, to, elapsed, originalAlpha
+local function fade(self, t)
+	elapsed = math.min(1, elapsed + t * 5)
+	MinimapCluster:SetAlpha(from + (to - from) * elapsed)
+	if elapsed == 1 then self:SetScript("OnUpdate", nil) end
 end
 
-function mod:HookAll(frame, script, ...)
-	self:SecureHookScript(frame, script)
-	for i = 1, select("#", ...) do
-		local f = select(i, ...)
-		self:SecureHookScript(f, script)
-	end
+function mod:UpdateOpacity(hover)
+	if not self:IsEnabled() then return end
+	from, to, elapsed = MinimapCluster:GetAlpha(), hover and db.hoverOpacity or db.normalOpacity, 0
+	fader:SetScript("OnUpdate", fade)
 end
 
-function mod:UnookAll(frame, script, ...)
-	self:Unhook(frame, script)
-	for i = 1, select("#", ...) do
-		local f = select(i, ...)
-		self:Unhook(f, script)
-	end
+function mod:OnEnable()
+	db = self.db.profile
+	originalAlpha = MinimapCluster:GetAlpha()
+	self:UpdateOpacity(parent.checkExit)
+end
+
+function mod:OnDisable()
+	fader:SetScript("OnUpdate", nil)
+	MinimapCluster:SetAlpha(originalAlpha or 1)
 end
