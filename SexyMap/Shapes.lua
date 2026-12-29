@@ -281,7 +281,12 @@ end
 
 local minimapShape
 local function setMask(texture)
-	if Minimap.SetMaskTextureEx and Minimap:SetMaskTextureEx(texture, 0, 1, 0, 1) then return end
+	if Minimap.SetMaskTextureEx then
+		if texture == "Textures\\MinimapMask" and Minimap:SetMaskTextureEx("Interface\\HUD\\UIMinimapMask2x", 0.1067, 0.8933, 0.1067, 0.8933) then
+			return
+		end
+		if Minimap:SetMaskTextureEx(texture, 0, 1, 0, 1) then return end
+	end
 	Minimap:SetMaskTexture(texture)
 end
 
