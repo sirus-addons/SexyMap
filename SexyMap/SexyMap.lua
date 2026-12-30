@@ -47,7 +47,10 @@ function mod:OnEnable()
 		self.profilesRegistered = true
 	end
 	
-	Minimap:SetScript("OnMouseUp", mod.Minimap_OnClick)
+	for _, name in ipairs({"Coordinates", "Fader"}) do
+		self:GetModule(name):RefreshProfile()
+	end
+	self:RawHookScript(Minimap, "OnMouseUp", mod.Minimap_OnClick)
 	self:HookAll(MinimapCluster, "OnEnter", MinimapCluster:GetChildren())
 	if not self:IsHooked(Minimap, "OnEnter") then
 		self:SecureHookScript(Minimap, "OnEnter")
@@ -59,32 +62,51 @@ function mod:OnEnable()
 end
 
 function mod:ReloadAddon()
+	if InCombatLockdown() then
+		self:RegisterEvent("PLAYER_REGEN_ENABLED", "ReloadAddon")
+		return
+	end
 	self:Disable()
 	self:Enable()
 end
 
 function mod:HookAll(frame, script, ...)
-	self:SecureHookScript(frame, script)
+	if frame and frame ~= MinimapBorderTop and not (frame.IsForbidden and frame:IsForbidden()) and not frame:IsProtected() and frame:HasScript(script) and not self:IsHooked(frame, script) then
+		self:SecureHookScript(frame, script)
+	end
 	for i = 1, select("#", ...) do
-		local f = select(i, ...)
-		self:SecureHookScript(f, script)
+		self:HookAll((select(i, ...)), script)
 	end
 end
 
 function mod:OpenConfig(name)
-	InterfaceOptionsFrame_OpenToCategory(optionFrames.Profiles)
-	InterfaceOptionsFrame_OpenToCategory(optionFrames[name] or optionFrames.default)
-end
-
-function mod.Minimap_OnClick(frame, button)
-	if button == "RightButton" and mod:GetModule("General").db.profile.rightClickToConfig then
-		mod:OpenConfig()
-	else
-		Minimap_OnClick(frame, button)
+	if InCombatLockdown() then return end
+	local frame = optionFrames[name] or optionFrames.default
+	if not SettingsPanel then
+		InterfaceOptionsFrame_OpenToCategory(optionFrames.Profiles)
+	elseif frame and frame.parent and Settings and Settings.GetCategory and SettingsPanel.GetLayout and SettingsPanel.SelectCategory then
+		local parent = Settings.GetCategory(frame.parent)
+		if parent and parent.GetSubcategories then
+			for _, category in ipairs(parent:GetSubcategories()) do
+				local layout = SettingsPanel:GetLayout(category)
+				if layout and layout.GetFrame and layout:GetFrame() == frame then
+					InterfaceOptionsFrame_OpenToCategory(optionFrames.default)
+					if SettingsPanel:IsShown() then SettingsPanel:SelectCategory(category) end
+					return
+				end
+			end
+		end
 	end
+	InterfaceOptionsFrame_OpenToCategory(frame)
 end
 
-function mod:OnDisable()
+function mod.Minimap_OnClick(frame, button, ...)
+	mod:GetModule("Buttons"):ReleaseDrag()
+	if button == "RightButton" and mod:GetModule("General").db.profile.rightClickToConfig then
+		if not InCombatLockdown() then mod:OpenConfig() end
+	else
+		return mod.hooks[frame].OnMouseUp(frame, button, ...)
+	end
 end
 
 function mod:RegisterModuleOptions(name, optionTbl, displayName)
@@ -107,30 +129,13 @@ do
 	local function fade(self, t)
 		totalTime = totalTime + t
 		local pct = min(1, totalTime / fadeTime)
-		local total = 0
-		for k, v in pairs(fading) do
-			local alpha = v + ((fadeTarget - v) * pct)
-			total = total + 1
-			if not k.SetAlpha then
-				mod:Print("No SetAlpha for", k:GetName())
-			end
-			
-			k:SetAlpha(alpha)
-			-- k:Show()
-			if alpha == fadeTarget then
-				fading[k] = nil
-				total = total - 1
-				-- if fadeTarget == 0 then
-					-- k:Hide()
-				-- end
-			end
+		for frame, alpha in pairs(fading) do
+			frame:SetAlpha(alpha + (fadeTarget - alpha) * pct)
+			if pct == 1 then fading[frame] = nil end
 		end
-		
-		if total == 0 then
-			faderFrame:SetScript("OnUpdate", nil)
-		end
+		if not next(fading) then faderFrame:SetScript("OnUpdate", nil) end
 	end
-	
+
 	local function startFade(t)
 		fadeTime = t or 0.2
 		totalTime = 0
@@ -138,75 +143,52 @@ do
 	end
 	
 	local hoverButtons = {}
-	function mod:RegisterHoverButton(frame, showFunc)
-		local frameName = frame
-		if type(frame) == "string" then
-			frame = _G[frame]
-		elseif frame then
-			frameName = frame:GetName()
-		end
-		if not frame then
-			-- self:Print("Unable to register", frameName, ", does not exit")
-			return
-		end
-		if hoverButtons[frame] then return end
-		if not hoverExempt[frame] then
-			frame:SetAlpha(0)
-		end
-		-- frame:Hide()
-		hoverButtons[frame] = showFunc or true
+	function mod:RegisterHoverButton(frame)
+		if not frame or hoverButtons[frame] then return end
+		hoverButtons[frame] = frame:GetAlpha()
+		frame:SetAlpha(self.checkExit and 1 or 0)
 	end
 
 	function mod:UnregisterHoverButton(frame)
-		if type(frame) == "string" then
-			frame = _G[frame]
-		end
-		if not frame then return end
-		if hoverButtons[frame] == true or type(hoverButtons[frame]) == "function" and hoverButtons[frame](frame) then
-			frame:SetAlpha(1)
-			-- frame:Show()
-		end
-		hoverButtons[frame] = nil
+		if not frame or not hoverButtons[frame] then return end
+		frame:SetAlpha(hoverButtons[frame])
+		hoverButtons[frame], hoverOverrides[frame], hoverExempt[frame], fading[frame] = nil, nil, nil, nil
 	end
-	
-	local function UpdateHoverOverrides(self, e)
-		for k, v in pairs(hoverOverrides) do
-			local ret = v(k, e)
-			if ret then
-				hoverExempt[k] = true
-				k:SetAlpha(1)
-				fading[k] = nil
-			else
-				hoverExempt[k] = false
-				mod:OnExit()
-			end
+
+	local function UpdateHoverOverrides(self, event)
+		for frame, check in pairs(hoverOverrides) do
+			hoverExempt[frame] = check(frame, event)
+			fading[frame] = nil
+			frame:SetAlpha((hoverExempt[frame] or mod.checkExit) and 1 or 0)
 		end
 	end
-	
+
 	function mod:RegisterHoverOverride(frame, func, ...)
-		local frameName = frame
-		if type(frame) == "string" then
-			frame = _G[frame]
-		elseif frame then
-			frameName = frame:GetName()
-		end
-		
+		if not hoverButtons[frame] then return end
 		hoverOverrides[frame] = func
 		for i = 1, select("#", ...) do
 			local event = select(i, ...)
-			if not faderFrame:IsEventRegistered(event) then
-				faderFrame:RegisterEvent(event)
-			end
+			if not faderFrame:IsEventRegistered(event) then faderFrame:RegisterEvent(event) end
 		end
 		faderFrame:SetScript("OnEvent", UpdateHoverOverrides)
+		UpdateHoverOverrides()
 	end
-	
+
+	function mod:OnDisable()
+		self.checkExit, self.fadeDisabled, self.enableFadeAfter = nil, nil, nil
+		for frame in pairs(hoverButtons) do self:UnregisterHoverButton(frame) end
+		faderFrame:UnregisterAllEvents()
+		faderFrame:SetScript("OnUpdate", nil)
+	end
+
 	function mod:OnEnter()
 		if self.checkExit then return end
 		self.checkExit = self:ScheduleRepeatingTimer("CheckExited", 0.1)
+		self:GetModule("Fader"):UpdateOpacity(true)
+		self:GetModule("Buttons"):UpdateZoomButtons(self)
 		fadeTarget = 1
 		for k, v in pairs(hoverButtons) do
-			if not hoverExempt[k] and (v == true or type(v) == "function" and v(k)) then
+			if not hoverExempt[k] then
 				fading[k] = k:GetAlpha()
 			end
 		end
@@ -217,6 +199,8 @@ do
 		self:CancelTimer(self.checkExit, true)
 		self.checkExit = nil
 		
+		self:GetModule("Fader"):UpdateOpacity(false)
+		self:GetModule("Buttons"):UpdateZoomButtons(self)
 		fadeTarget = 0
 		for k, v in pairs(hoverButtons) do
 			if not hoverExempt[k] then
@@ -226,19 +210,20 @@ do
 		startFade()
 	end
 
-	function mod:CheckExited()
-		if self.fadeDisabled then return end
-		local f = GetMouseFocus()
-		if f then
-			local p = f:GetParent()
-			while(p and p ~= UIParent) do
-				if p == MinimapCluster then return true end
-				p = p:GetParent()
-			end
-			self:OnExit()
+	function mod:IsPointerOnMap()
+		local frame = GetMouseFocus()
+		while frame and frame ~= UIParent do
+			if frame.IsForbidden and frame:IsForbidden() then return false end
+			if frame == MinimapCluster or frame == Minimap or hoverButtons[frame] then return true end
+			frame = frame:GetParent()
 		end
+		return false
 	end
-	
+
+	function mod:CheckExited()
+		if not self.fadeDisabled and not self:IsPointerOnMap() then self:OnExit() end
+	end
+
 	function mod:EnableFade()
 		self.fadeDisabled = false
 	end
@@ -246,8 +231,8 @@ do
 	function mod:DisableFade(forHowLong)
 		self.fadeDisabled = true
 		self:OnEnter()
+		self:CancelTimer(self.enableFadeAfter, true)
 		if forHowLong and forHowLong > 0 then
-			self:CancelTimer(self.enableFadeAfter, true)
 			self.enableFadeAfter = self:ScheduleTimer("EnableFade", forHowLong)
 		end
 	end

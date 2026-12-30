@@ -1,9 +1,9 @@
 local parent = SexyMap
 local modName = "ZoneText"
 local media = LibStub("LibSharedMedia-3.0")
-local mod = SexyMap:NewModule(modName, "AceEvent-3.0")
+local mod = SexyMap:NewModule(modName, "AceEvent-3.0", "AceHook-3.0")
 local L = LibStub("AceLocale-3.0"):GetLocale("SexyMap")
-local db
+local db, font, fontSize, fontFlags
 
 local hideValues = {
 	["always"] = L["Always"],
@@ -46,7 +46,7 @@ local options = {
 			max = 30,
 			step = 1,
 			bigStep = 1,
-			get = function() return db.fontsize end,
+			get = function() return db.fontsize or fontSize end,
 			set = function(info, v) 
 				db.fontsize = v
 				mod:Update()
@@ -58,6 +58,7 @@ local options = {
 			order = 3,
 			hasAlpha = true,
 			get = function()
+				if not db.fontColor.r then return MinimapZoneText:GetTextColor() end
 				return db.fontColor.r, db.fontColor.g, db.fontColor.b, db.fontColor.a
 			end,
 			set = function(info, r, g, b, a)
@@ -146,6 +147,7 @@ function mod:OnInitialize()
 	-- MinimapToggleButton:SetParent(MinimapZoneTextButton)
 	-- MinimapToggleButton:SetPoint("LEFT", MinimapZoneTextButton, "RIGHT", -3, 0)
 	
+	font, fontSize, fontFlags = MinimapZoneText:GetFont()
 	MinimapZoneText:ClearAllPoints()
 	MinimapZoneText:SetAllPoints()
 	MinimapZoneText:SetJustifyH("CENTER")
@@ -156,6 +158,10 @@ end
 
 function mod:OnEnable()
 	db = self.db.profile
+	if Minimap_Update then
+		Minimap_Update()
+		self:SecureHook("Minimap_Update", "ZONE_CHANGED")
+	end
 	self:Update()
 	self:SetOnHover()
 	self:RegisterEvent("ZONE_CHANGED")
@@ -180,13 +186,12 @@ function mod:Update()
 	MinimapZoneTextButton:SetPoint("BOTTOM", Minimap, "TOP", db.xOffset, db.yOffset)
 	MinimapZoneTextButton:SetBackdropColor(db.bgColor.r, db.bgColor.g, db.bgColor.b, db.bgColor.a)
 	MinimapZoneTextButton:SetBackdropBorderColor(db.borderColor.r, db.borderColor.g, db.borderColor.b, db.borderColor.a)
-	local a, b, c = MinimapZoneText:GetFont()
-	MinimapZoneText:SetFont(db.font and media:Fetch("font", db.font) or a, db.fontsize or b, c)
+	MinimapZoneText:SetFont(db.font and media:Fetch("font", db.font) or font, db.fontsize or fontSize, fontFlags)
 	self:ZONE_CHANGED()
 end
 
 function mod:ZONE_CHANGED()
-	local width = max(MinimapZoneText:GetStringWidth() * 1.3, db.width or 0)
+	local width = max(20, MinimapZoneText:GetStringWidth() * 1.3, db.width or 0)
 	MinimapZoneTextButton:SetHeight(MinimapZoneText:GetStringHeight() + 10)
 	MinimapZoneTextButton:SetWidth(width)
 	if db.fontColor.r then

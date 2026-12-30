@@ -234,7 +234,7 @@ local defaults = {
 
 local shapeList = {}
 for k, v in pairs(shapes) do
-	shapeList[k] = v.name
+	if not legacyMappings[k] then shapeList[k] = v.name end
 end
 
 local shapeOptions = {
@@ -280,19 +280,35 @@ function mod:GetShape()
 end
 
 local minimapShape
+local function setMask(texture)
+	if Minimap.SetMaskTextureEx then
+		if texture == "Textures\\MinimapMask" and Minimap:SetMaskTextureEx("Interface\\HUD\\UIMinimapMask2x", 0.1067, 0.8933, 0.1067, 0.8933) then
+			return
+		end
+		if Minimap:SetMaskTextureEx(texture, 0, 1, 0, 1) then return end
+	end
+	Minimap:SetMaskTexture(texture)
+end
+
+function mod:OnDisable()
+	minimapShape = nil
+	setMask("Textures\\MinimapMask")
+end
 
 function mod:ApplyShape(shape)
+	db = self.db.profile
 	shape = legacyMappings[shape] or shape
 	local dbShape = db.shape and legacyMappings[db.shape] or db.shape
 	if shape or dbShape then
 		db.shape = shape or dbShape or "Textures\\MinimapMask"
 		minimapShape = shapes[db.shape] and shapes[db.shape].shape or "ROUND"
-		Minimap:SetMaskTexture(db.shape)
+		setMask(db.shape)
 	end
 	self.callbacks:Fire("SexyMap_ShapeChanged")
 end
 
 function GetMinimapShape()
+	if HudMapCluster and HudMapCluster:IsVisible() then return "ROUND" end
 	return minimapShape or "ROUND"
 end
 GetMininmapShape = GetMinimapShape

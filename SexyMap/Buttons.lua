@@ -1,70 +1,30 @@
 local parent = SexyMap
 local modName = "Buttons"
-local mod = SexyMap:NewModule(modName, "AceTimer-3.0", "AceHook-3.0")
+local mod = SexyMap:NewModule(modName, "AceTimer-3.0", "AceHook-3.0", "AceEvent-3.0")
 local L = LibStub("AceLocale-3.0"):GetLocale("SexyMap")
 local Shape
 local db
 
 local buttons
-local allChildren = {}
-local ignoreButtons = {MinimapPing = true}
+local active = {}
+local ignoreButtons = {
+	MinimapPing = true, MinimapZoneTextButton = true, MiniMapTrackingButton = true,
+	MiniMapWorldMapButton = true, MiniMapRecordingButton = true, MiniMapVoiceChatFrame = true,
+	MinimapToggleButton = true, MiniMapBattlefieldFrame = true, MiniMapLFGFrame = true,
+	MiniMapTracking = true, MiniMapInstanceDifficulty = true, MiniMapMailFrame = true,
+	TimeManagerClockButton = true, GameTimeFrame = true, MinimapZoomIn = true, MinimapZoomOut = true,
+}
 
-local function concatChildren(t, ...)
-	for i = 1, select("#", ...) do
-		local v = select(i, ...)
-		if not ignoreButtons[v] then
-			tinsert(t, v)
-		end
-	end
+local function canManage(frame)
+	return frame and frame.HasScript and not (frame.IsForbidden and frame:IsForbidden()) and not frame:IsProtected()
 end
 
-local lastChildCount = 0
-local lastChild = nil
-local function getChildren()
-	local total = Minimap:GetNumChildren() + MinimapBackdrop:GetNumChildren() + MinimapCluster:GetNumChildren()
-	if total == lastChildCount then return allChildren end
-	lastChildCount = total
-	wipe(allChildren)
-	concatChildren(allChildren, Minimap:GetChildren())
-	concatChildren(allChildren, MinimapBackdrop:GetChildren())
-	concatChildren(allChildren, MinimapCluster:GetChildren())
-	return allChildren
-end
-
-local captureNewChildren
-do
-	local childCount, lastChild, stockIndex
-	-- Buttons to ignore if they show up in iteration. Usually due to manually parenting them to the minimap.
-	local ignoreButtons = {
-		MiniMapTrackingButton = true,
-		MiniMapWorldMapButton = true,
-		TimeManagerClockButton = true,
-		MinimapZoomIn = true,
-		MinimapZoomOut = true,
-		MiniMapVoiceChatFrame = true,
-		MiniMapInstanceDifficulty = true,
-	}	
-	function captureNewChildren()
-		local children = getChildren()
-		if #children == childCount and lastChild == children[#children] then return 0 end
-		childCount = #children
-		lastChild = children[#children]
-		
-		local count = 0
-		for i = (stockIndex or 1), #children do
-			local child = children[i]
-			local w, h = child.GetWidth and child:GetWidth() or 0, child.GetHeight and child:GetHeight() or 0
-			local sizeOk = w > 25 and w < 100 and h > 25 and h < 100
-			if sizeOk and stockIndex and not buttons[child:GetName()] and child.SetAlpha and not ignoreButtons[child:GetName()] and not child.sexyMapIgnore then
-				buttons[child:GetName() or ("Button #" .. i)] = {child, custom = true}
-				count = count + 1
-			end
-			if child == MiniMapVoiceChatFrame then
-				stockIndex = i
-			end
-		end
-		return count
+local function buttonKey(name)
+	local key = name:gsub(" ", "_")
+	if key == "dragPositions" or key == "radius" or key == "allowDragging" or key == "lockDragging" or key == "controlVisibility" then
+		return "button_" .. key
 	end
+	return key
 end
 
 local options = {
@@ -108,6 +68,7 @@ local options = {
 			end,
 			set = function(info, v)
 				db.lockDragging = v
+				if v then mod:ReleaseDrag() end
 			end		
 		},
 		enableDragging = {
@@ -139,15 +100,7 @@ local options = {
 			end,
 			set = function(info, v)
 				db.controlVisibility = v
-				if not v then
-					for k, v in pairs(buttons) do
-						for _, f in ipairs(v) do
-							parent:UnregisterHoverButton(f)
-						end
-					end
-				else
-					mod:Update()
-				end
+				mod:Update()
 			end		
 		},		
 		dragRadius = {
@@ -199,45 +152,15 @@ do
 	}
 	
 	buttons = {
-		calendar	= {"GameTimeFrame", override = function(f, e)
-						return CalendarGetNumPendingInvites() > 0
-					end, overrideEvents = { "CALENDAR_UPDATE_PENDING_INVITES", "PLAYER_ENTERING_WORLD" }},
-		worldmap 	= {"MiniMapWorldMapButton"},
-		tracking	= {"MiniMapTrackingButton"},
-		zoom		= {"MinimapZoomIn", "MinimapZoomOut"},
-		mapclock	= {"TimeManagerClockButton"},
-		close	 	= {"MinimapToggleButton"},
-		direction	= {"MinimapNorthTag"},
-		mail		= {"MiniMapMailFrame", show = function(f)
-						return HasNewMail()
-					end},
-		voice 		= {"MiniMapVoiceChatFrame", show = function(f)
-						return IsVoiceChatEnabled() and GetNumVoiceSessions()
-					end},
-		pvp 		= {"MiniMapBattlefieldFrame", show = function(f)
-						return not ( BattlefieldFrame.numQueues == 0 and (not CanHearthAndResurrectFromArea()) )
-					end },
-		lfg 		= { "MiniMapLFGFrame",
-						show = function(f)
-							return GetLFGMode()
-						end,
-						-- override = function(f, e)
-							-- local mode = GetLFGMode()
-							-- return mode == "queued" or mode == "listed" or mode == "rolecheck"
-						-- end,
-						-- overrideEvents = { "LFG_UPDATE" }
-					  },
-		difficulty  = { "MiniMapInstanceDifficulty",
-						show = function(f)
-							local _, instanceType, difficulty, _, maxPlayers, playerDifficulty, isDynamicInstance = GetInstanceInfo();
-							return ( ( instanceType == "party" or instanceType == "raid" ) and not ( difficulty == 1 and maxPlayers == 5 ) )
-						end
-					  }
+		calendar = {"GameTimeFrame", override = function()
+			return (CalendarGetNumPendingInvites() or 0) > 0
+		end, overrideEvents = {"CALENDAR_UPDATE_PENDING_INVITES", "PLAYER_ENTERING_WORLD"}},
+		tracking = {"MiniMapTrackingButton"},
+		zoom = {"MinimapZoomIn", "MinimapZoomOut"},
+		mapclock = {"TimeManagerClockButton"},
+		mail = {"MiniMapMailFrame"},
+		difficulty = {"MiniMapInstanceDifficulty"}
 	}
-
-	if EditModeManagerFrame then
-		buttons.worldmap, buttons.close, buttons.direction, buttons.voice, buttons.pvp, buttons.lfg = nil, nil, nil, nil, nil, nil
-	end
 
 	local hideValues = {
 		["always"] = L["Always"],
@@ -246,19 +169,19 @@ do
 	}
 
 	local function hideGet(info, v)		
-		local key = info[#info]:gsub(" ", "_")
+		local key = buttonKey(info[#info])
 		return v == (db[key] and db[key].hide or "hover")
 	end
 	
 	local function hideSet(info, v)
-		local key = info[#info]:gsub(" ", "_")
+		local key = buttonKey(info[#info])
 		db[key] = db[key] or {}
 		db[key].hide = v
 		mod:Update()
 	end
 
 	function mod:addButtonOptions(k, v)
-		local key = k:gsub(" ", "_")
+		local key = buttonKey(k)
 		local p
 		if v and v.custom then
 			p = options.args.custom.args
@@ -279,275 +202,405 @@ function mod:OnInitialize()
 	self.db = parent.db:RegisterNamespace(modName, defaults)
 	db = self.db.profile
 	parent:RegisterModuleOptions(modName, options, modName)
-	self:AddMouseWheelZoom()
+end
+
+local moving, pressed, pressX, pressY
+local dragFrame = CreateFrame("Frame", nil, UIParent)
+
+local function getAngle(x, y)
+	local mx, my = Minimap:GetCenter()
+	if not (x and y and mx and my) then return end
+	local scale = Minimap:GetEffectiveScale()
+	local dx, dy = x / scale - mx, y / scale - my
+	if dx == 0 and dy == 0 then return end
+	return math.deg(math.atan2(dy, dx))
+end
+
+local function rememberPoints(entry)
+	local frame = entry.frame
+	entry.points = {}
+	for i = 1, frame:GetNumPoints() do
+		entry.points[i] = {frame:GetPoint(i)}
+	end
+end
+
+local function setPosition(entry, angle)
+	local frame = entry.frame
+	if not angle or not canManage(frame) or InCombatLockdown() then return end
+	if not entry.points then
+		rememberPoints(entry)
+		entry.ignoreInLayout = frame.ignoreInLayout
+		frame.ignoreInLayout = true
+	end
+	local radius = (Minimap:GetWidth() / 2 + db.radius) * Minimap:GetEffectiveScale() / frame:GetEffectiveScale()
+	local x, y = Shape:GetPosition(angle, radius)
+	frame:ClearAllPoints()
+	frame:SetPoint("CENTER", Minimap, "CENTER", x, y)
+end
+
+function mod:ReleaseDrag()
+	if not moving and not pressed then return end
+	local changed = moving and moving.custom
+	if moving then parent:EnableFade() end
+	moving, pressed = nil, nil
+	dragFrame:SetScript("OnUpdate", nil)
+	if changed and self.icons then self:UpdateDraggables() end
+end
+
+local function updatePosition()
+	if not moving or InCombatLockdown() or db.lockDragging or not db.allowDragging or (moving.manual and not IsMouseButtonDown("LeftButton")) then
+		mod:ReleaseDrag()
+		return
+	end
+	local angle = getAngle(GetCursorPosition())
+	if angle then
+		db.dragPositions[moving.name] = angle
+		setPosition(moving, angle)
+	end
+end
+
+local function canDrag()
+	return db.allowDragging and not db.lockDragging and not InCombatLockdown()
+		and not (EditModeManagerFrame and EditModeManagerFrame:IsEditModeActive())
+end
+
+local function start(handle, button, ...)
+	if button and button ~= "LeftButton" then
+		local entry = active[handle]
+		if entry and entry.custom then
+			entry.otherDrag = true
+			return mod.hooks[handle].OnDragStart(handle, button, ...)
+		end
+		return
+	end
+	if not canDrag() then return end
+	pressed = nil
+	moving = active[handle]
+	if not moving then return end
+	parent:DisableFade()
+	dragFrame:SetScript("OnUpdate", updatePosition)
+end
+
+local function finish(handle)
+	if moving == active[handle] or pressed == active[handle] then mod:ReleaseDrag() end
+end
+
+local function stop(handle, ...)
+	local entry = active[handle]
+	if entry and entry.otherDrag then
+		entry.otherDrag = nil
+		return mod.hooks[handle].OnDragStop(handle, ...)
+	end
+	finish(handle)
+end
+
+local function checkPress()
+	if not pressed or not IsMouseButtonDown("LeftButton") or not canDrag() then
+		mod:ReleaseDrag()
+		return
+	end
+	local x, y = GetCursorPosition()
+	if (x - pressX)^2 + (y - pressY)^2 >= 16 then
+		pressed.manual = true
+		start(pressed.handle)
+	end
+end
+
+local function press(handle, button)
+	local entry = active[handle]
+	if not entry or button ~= "LeftButton" then return end
+	entry.manual = nil
+	if not canDrag() then return end
+	pressed = entry
+	pressX, pressY = GetCursorPosition()
+	dragFrame:SetScript("OnUpdate", checkPress)
+end
+
+local function click(handle, button, ...)
+	local entry = active[handle]
+	if entry and entry.manual and button == "LeftButton" then
+		entry.manual = nil
+		return
+	end
+	return mod.hooks[handle].OnClick(handle, button, ...)
+end
+
+local function releaseMovable(entry)
+	local handle, frame = entry.handle, entry.frame
+	if moving == entry or pressed == entry then mod:ReleaseDrag() end
+	if entry.movable and canManage(handle) then
+		mod:Unhook(handle, "OnDragStart")
+		mod:Unhook(handle, "OnDragStop")
+		if entry.custom then
+			mod:Unhook(handle, "OnMouseDown")
+			mod:Unhook(handle, "OnMouseUp")
+			mod:Unhook(handle, "OnClick")
+		else
+			handle:RegisterForDrag()
+		end
+		entry.movable, entry.manual, entry.otherDrag = nil, nil, nil
+	end
+	if entry.points and canManage(frame) then
+		local anchor, relative, target = frame:GetPoint(1)
+		if anchor == "CENTER" and relative == Minimap and target == "CENTER" then
+			frame:ClearAllPoints()
+			for _, point in ipairs(entry.points) do frame:SetPoint(unpack(point, 1, 5)) end
+		end
+		frame.ignoreInLayout = entry.ignoreInLayout
+		entry.points, entry.angle = nil, nil
+	end
+end
+
+local function position(entry, adjusted)
+	local angle = db.dragPositions[entry.name] or adjusted
+	if not angle and entry.custom then
+		local x, y = entry.frame:GetCenter()
+		if x and y then
+			local scale = entry.frame:GetEffectiveScale()
+			entry.angle = entry.angle or getAngle(x * scale, y * scale)
+		end
+		angle = entry.angle
+	end
+	setPosition(entry, angle)
+end
+
+local function makeMovable(entry)
+	local handle = entry.handle
+	if entry.movable or not db.allowDragging or not handle:HasScript("OnDragStart") or not handle:HasScript("OnDragStop") then return end
+	if entry.custom then
+		if mod.waitingForButtons or handle:GetNumPoints() == 0 then return end
+		mod:SecureHookScript(handle, "OnMouseDown", press)
+		mod:SecureHookScript(handle, "OnMouseUp", finish)
+		if handle:HasScript("OnClick") then mod:RawHookScript(handle, "OnClick", click) end
+	else
+		handle:RegisterForDrag("LeftButton")
+	end
+	mod:RawHookScript(handle, "OnDragStart", start)
+	mod:RawHookScript(handle, "OnDragStop", stop)
+	entry.movable = true
+	if entry.custom then mod.layoutDirty = true end
+	position(entry)
+end
+
+function mod:UpdateDraggables()
+	if not db.allowDragging or InCombatLockdown() then return end
+	local layout
+	if self.icons then
+		local overrides = {}
+		for handle, entry in pairs(active) do
+			if entry.custom and entry.movable then overrides[handle] = db.dragPositions[entry.name] or true end
+		end
+		local radius = (Minimap:GetWidth() / 2 + db.radius) * Minimap:GetEffectiveScale()
+		layout = self.icons:GetButtonLayout(overrides, function(angle) return Shape:GetPosition(angle, radius) end)
+	end
+	for handle, entry in pairs(active) do
+		if entry.movable then position(entry, layout and layout[handle]) end
+	end
+end
+
+function mod:IconLayoutChanged(_, moved)
+	if not db.allowDragging then return end
+	for handle in pairs(moved) do
+		local entry = active[handle]
+		if entry and entry.points and canManage(handle) then rememberPoints(entry) end
+	end
+	self:UpdateDraggables()
+end
+
+function mod:HeaderChanged()
+	if InCombatLockdown() then return end
+	for _, entry in pairs(active) do
+		if entry.points and (entry.key == "mail" or entry.key == "difficulty") then rememberPoints(entry) end
+	end
+	self:UpdateDraggables()
+end
+
+function mod:ReleaseMovables()
+	self:ReleaseDrag()
+	if InCombatLockdown() then return end
+	for _, entry in pairs(active) do releaseMovable(entry) end
+end
+
+local function restoreVisibility(entry)
+	if not entry.mode then return end
+	local frame, handle = entry.frame, entry.handle
+	if canManage(frame) then
+		parent:UnregisterHoverButton(frame)
+		frame:SetAlpha(entry.alpha)
+	end
+	if entry.mouse and canManage(handle) then handle:EnableMouse(true) end
+	entry.mode, entry.mouse = nil, nil
+end
+
+local function setVisibility(entry)
+	local handle, frame = entry.handle, entry.frame
+	local setting = db[entry.key]
+	local mode = db.controlVisibility and (setting and setting.hide or "hover") or nil
+	if entry.mode == mode then return end
+	restoreVisibility(entry)
+	if not mode then return end
+	entry.mode, entry.alpha = mode, frame:GetAlpha()
+	if mode == "hover" then
+		parent:RegisterHoverButton(frame)
+		local group = buttons[entry.key]
+		if group and group.override then
+			parent:RegisterHoverOverride(frame, group.override, unpack(group.overrideEvents))
+		end
+	elseif mode == "never" then
+		frame:SetAlpha(0)
+		entry.mouse = handle:IsMouseEnabled()
+		if entry.mouse then handle:EnableMouse(false) end
+	else
+		frame:SetAlpha(1)
+	end
+end
+
+function mod:UpdateZoomButtons(source)
+	if not EditModeManagerFrame or (source and not db.controlVisibility) then return end
+	local mode = db.controlVisibility and (db.zoom and db.zoom.hide or "hover")
+	local focus = GetMouseFocus()
+	local show = mode == "always" or (mode == "hover" and parent.checkExit)
+	if not mode then show = focus == Minimap or focus == MinimapZoomIn or focus == MinimapZoomOut end
+	for _, name in ipairs(buttons.zoom) do
+		local frame = _G[name]
+		if canManage(frame) then
+			if show then
+				frame:Show()
+			else
+				frame:Hide()
+			end
+		end
+	end
+end
+
+function mod:Update()
+	if InCombatLockdown() then return end
+	for _, entry in pairs(active) do setVisibility(entry) end
+	self:UpdateZoomButtons()
+end
+
+local function capture(handle, key, custom)
+	if not canManage(handle) or handle.sexyMapIgnore then return end
+	local frame = key == "tracking" and MiniMapTracking or handle
+	if not canManage(frame) then return end
+	local entry = active[handle]
+	if not entry then
+		entry = {name = handle:GetName(), frame = frame, handle = handle, key = buttonKey(key), custom = custom}
+		active[handle] = entry
+		mod:addButtonOptions(key, entry)
+		parent:HookAll(handle, "OnEnter")
+		setVisibility(entry)
+	end
+	entry.seen = true
+	makeMovable(entry)
+end
+
+local function captureChildren(...)
+	for i = 1, select("#", ...) do
+		local frame = select(i, ...)
+		if canManage(frame) then
+			local name = frame:GetName()
+			if name and not ignoreButtons[name] and not frame.sexyMapIgnore then
+				local w, h = frame:GetWidth(), frame:GetHeight()
+				local lower = name:lower()
+				local icon = lower:find("^libdbicon") or lower:find("minimapbutton") or lower:find("minimapicon")
+				if w >= 15 and w < 100 and h >= 15 and h < 100 and
+					((icon and frame:IsMouseEnabled()) or (w > 25 and h > 25 and frame:IsObjectType("Button"))) then
+					capture(frame, name, true)
+				end
+			end
+		end
+	end
+end
+
+function mod:MakeMovables()
+	if InCombatLockdown() then return end
+	if not self.icons then
+		local icons = LibStub("LibDBIcon-1.0", true)
+		if icons and icons.GetButtonLayout and icons.RegisterCallback then
+			self.icons, self.layoutDirty = icons, true
+			icons.RegisterCallback(self, "LibDBIcon_LayoutChanged", "IconLayoutChanged")
+		end
+	end
+	for _, entry in pairs(active) do entry.seen = false end
+	for key, names in pairs(buttons) do
+		for _, name in ipairs(names) do capture(_G[name], key) end
+	end
+	captureChildren(Minimap:GetChildren())
+	captureChildren(MinimapCluster:GetChildren())
+	if MinimapBackdrop then captureChildren(MinimapBackdrop:GetChildren()) end
+	if MinimapCluster.MinimapContainer then captureChildren(MinimapCluster.MinimapContainer:GetChildren()) end
+	for handle, entry in pairs(active) do
+		if not entry.seen then
+			releaseMovable(entry)
+			restoreVisibility(entry)
+			if entry.custom then parent:Unhook(handle, "OnEnter") end
+			if entry.custom and not (active[_G[entry.name]] and active[_G[entry.name]].seen) then
+				options.args.custom.args[entry.key] = nil
+			end
+			active[handle] = nil
+		end
+	end
+	if self.layoutDirty then
+		self.layoutDirty = nil
+		self:UpdateDraggables()
+	end
 end
 
 function mod:OnEnable()
+	db = self.db.profile
 	Shape = parent:GetModule("Shapes")
 	Shape.RegisterCallback(self, "SexyMap_ShapeChanged")
-	
-	db = self.db.profile
-	local gotLast = false
-
-	self.findClock = self:ScheduleRepeatingTimer("FindClock", 0.5)
-	self:Update()
-
-	-- MiniMapWorldMapButton:SetParent(Minimap)
-	-- MinimapZoomIn:SetParent(Minimap)
-	-- MinimapZoomOut:SetParent(Minimap)
-	MiniMapInstanceDifficulty:EnableMouse(true)
-	
-	-- self:RegisterEvent("CALENDAR_UPDATE_EVENT_LIST_PENDING", "Update")
-	-- self:RegisterEvent("UPDATE_PENDING_MAIL", "Update")
-
-	self:FixTrackingAnchoring()
-	
 	if EditModeManagerFrame then
 		self:SecureHookScript(Minimap, "OnEnter", "UpdateZoomButtons")
 		self:SecureHookScript(Minimap, "OnLeave", "UpdateZoomButtons")
-		self:SecureHook(MinimapCluster, "SetHeaderUnderneath", "UpdateDraggables")
+		self:SecureHook(MinimapCluster, "SetHeaderUnderneath", "HeaderChanged")
 	end
+	self:RegisterEvent("PLAYER_REGEN_DISABLED", "ReleaseDrag")
+	self:RegisterEvent("PLAYER_REGEN_ENABLED", "Refresh")
+	self.waitingForButtons = true
+	self.movableTimer = self:ScheduleRepeatingTimer("MakeMovables", 1)
+	if IsPlayerInWorld and not IsPlayerInWorld() then
+		self:RegisterEvent("PLAYER_ENTERING_WORLD")
+	else
+		self:PLAYER_ENTERING_WORLD()
+	end
+	self:Refresh()
+end
 
-	-- Try to capture new buttons periodically
-	self:ScheduleRepeatingTimer("MakeMovables", 1)
+function mod:PLAYER_ENTERING_WORLD()
+	self:UnregisterEvent("PLAYER_ENTERING_WORLD")
+	self.startTimer = self:ScheduleTimer("AttachButtons", 0.05)
+end
+
+function mod:AttachButtons()
+	self.startTimer, self.waitingForButtons = nil, nil
+	self:Refresh()
+end
+
+function mod:Refresh()
 	self:MakeMovables()
-	
-	MiniMapInstanceDifficulty:SetFrameLevel(Minimap:GetFrameLevel() + 10)
-	
-	self:SecureHook("Minimap_OnClick", "ReleaseDrag")
+	if not db.allowDragging then self:ReleaseMovables() end
+	self:Update()
+	self:UpdateDraggables()
 end
 
 function mod:OnDisable()
+	if self.icons then self.icons.UnregisterCallback(self, "LibDBIcon_LayoutChanged") end
+	self.icons, self.layoutDirty = nil, nil
+	Shape.UnregisterCallback(self, "SexyMap_ShapeChanged")
 	self:CancelTimer(self.movableTimer, true)
+	if self.startTimer then self:CancelTimer(self.startTimer, true) end
+	self.startTimer, self.waitingForButtons = nil, nil
+	self:ReleaseMovables()
+	for handle, entry in pairs(active) do
+		restoreVisibility(entry)
+		active[handle] = nil
+	end
+	wipe(options.args.custom.args)
 end
 
 function mod:SexyMap_ShapeChanged()
 	parent:DisableFade(1)
 	self:UpdateDraggables()
-end
-
-function mod:FixTrackingAnchoring()
-	if ElkBuffBars and ElkBuffBars.db.profile.hidetrackingframe then
-		parent:Print("|cffff0000!! Warning !!!|r Elkano's Buff Bars is set to hide the tracking button. This will hide your tracking texture. Run |cffffcc00/ebb config|r and uncheck |cffffcc00Hide minimap tracking frame|r to fix this.")
-	end
-	local x, y = MiniMapTracking:GetCenter()
-	local mx, my = Minimap:GetCenter()
-	local dx, dy = x - mx, y - my
-	
-	if not self:IsHooked(MiniMapTracking, "Hide") then
-		self:SecureHook(MiniMapTracking, "Hide", function() MiniMapTracking:Show() end)
-	end
-	MiniMapTracking:Show()
-	
-	MiniMapTracking:SetParent(UIParent)
-	MiniMapTrackingButton:SetParent(Minimap)
-	MiniMapTrackingButton:ClearAllPoints()
-	MiniMapTrackingButton:SetPoint("CENTER", Minimap, "CENTER", dx, dy)
-	MiniMapTrackingButton:SetFrameStrata("LOW")
-	MiniMapTracking:SetParent(MiniMapTrackingButton)
-	MiniMapTracking:SetFrameStrata("BACKGROUND")
-	MiniMapTracking:ClearAllPoints()
-	MiniMapTracking:SetPoint("CENTER")
-end
-
-function mod:CaptureButtons()
-	local count = captureNewChildren()
-	if count > 0 then
-		for k, v in pairs(buttons) do
-			mod:addButtonOptions(k, v)
-		end
-		self:Update()
-	end
-end
-
-function mod:UpdateZoomButtons()
-	local hide = db.controlVisibility and db.zoom and db.zoom.hide
-	if hide == "never" then
-		MinimapZoomIn:Hide()
-		MinimapZoomOut:Hide()
-	elseif hide == "always" then
-		MinimapZoomIn:Show()
-		MinimapZoomOut:Show()
-	end
-end
-
-function mod:FindClock()
-	if _G.TimeManagerClockButton then
-		self:CancelTimer(self.findClock, true)
-		self.findClock = nil
-	end
-end
-
-function mod:Update()
-	if not db.controlVisibility then return end 
-	for k, v in pairs(buttons) do
-		local hide = db[k] and db[k].hide or "hover"
-		if hide ~= "hover" then
-			for _, f in ipairs(v) do
-				parent:UnregisterHoverButton(f)
-			end
-		end
-		if hide == "hover" then
-			for _, f in ipairs(v) do
-				if v.custom and f:IsVisible() or not v.custom then
-					parent:RegisterHoverButton(f, v.show)
-					if v.override then
-						parent:RegisterHoverOverride(f, v.override, unpack(v.overrideEvents))
-					end
-				end
-			end
-		elseif hide == "never" then
-			for _, f in ipairs(v) do
-				f = type(f) == "string" and _G[f] or f
-				if f.Hide then
-					f:Hide()
-				end
-			end			
-		else
-			for _, f in ipairs(v) do
-				f = type(f) == "string" and _G[f] or f
-				if (v.custom and f:IsVisible() or not v.custom) and type(f) == "table" then
-					if type(v.show) == "function" and v.show(f) or type(v.show) ~= "function" then
-						if f.SetAlpha and f.Hide then
-							f:SetAlpha(1)
-							f:Show()
-						end
-					end
-				end
-			end
-		end				
-	end
-end
-
-do
-	local function wheel(self, dir)
-		if dir == -1 and Minimap:GetZoom() > 0 then
-			Minimap_ZoomOutClick()
-		elseif dir == 1 and Minimap:GetZoom() < Minimap:GetZoomLevels() then
-			Minimap_ZoomInClick()
-		end
-	end
-	
-	function mod:AddMouseWheelZoom()
-		Minimap:EnableMouseWheel()
-		if not EditModeManagerFrame then
-			Minimap:SetScript("OnMouseWheel", wheel)
-		end
-	end
-end
-
-do
-	local moving
-	local movables = {}
-	local dragFrame = CreateFrame("Frame", nil, UIParent)
-	
-	local GetCursorPosition = _G.GetCursorPosition
-	
-	local function getCurrentAngle(f, bx, by)
-		local mx, my = Minimap:GetCenter()
-		if not mx or not my or not bx or not by then return 0 end
-		local h, w = (by - my), (bx - mx)
-		local angle = atan(h / w)
-		if w < 0 then
-			angle = angle + 180
-		end
-		return angle
-	end	
-	
-	local function setPosition(frame, angle)
-		if not angle then
-			local x, y = GetCursorPosition()
-			x, y = x / Minimap:GetEffectiveScale(), y / Minimap:GetEffectiveScale()
-			angle = getCurrentAngle(frame, x, y)
-			db.dragPositions[frame:GetName()] = angle
-		end		
-		
-		local radius = (Minimap:GetWidth() / 2) + db.radius
-		local bx, by = Shape:GetPosition(angle, radius)
-		
-		-- local bx = cos(angle) * radius
-		-- local by = sin(angle) * radius
-		
-		frame:ClearAllPoints()
-		frame:SetPoint("CENTER", Minimap, "CENTER", bx, by)
-	end
-	
-	local function updatePosition()
-		setPosition(moving)
-	end
-	
-	local function start(frame)
-		if db.lockDragging then return end
-		
-		dragFrame:SetScript("OnUpdate", updatePosition)
-		parent:DisableFade()
-		moving = frame
-	end
-	
-	local function finish(frame)
-		moving = nil
-		parent:EnableFade()
-		dragFrame:SetScript("OnUpdate", nil)
-	end
-	
-	function mod:MakeMovable(frame)
-		if not frame then return end
-		if frame.sexyMapMovable then return end
-		if movables[frame] then return end
-		movables[frame] = true
-		
-		frame:RegisterForDrag("LeftButton")
-		self:RawHookScript(frame, "OnDragStart", start)
-		self:RawHookScript(frame, "OnDragStop", finish)
-		frame.sexyMapMovable = true
-	end
-	
-	function mod:UpdateDraggables()
-		if not db.allowDragging then return end
-		
-		for f, v in pairs(movables) do			
-			local x, y = f:GetCenter()
-			local angle = db.dragPositions[f:GetName()] or getCurrentAngle(f, x, y)
-			if angle then
-				setPosition(f, angle)
-			end
-		end
-	end
-	
-	local lastChildCount = 0
-	function mod:MakeMovables()
-		self:CaptureButtons()
-		
-		if not db.allowDragging then return end
-		
-		local children = getChildren()
-		local childCount = #children
-		if childCount == lastChildCount then return end
-		lastChildCount = childCount
-		for i = 1, childCount do
-			local child = children[i]
-			local w, h = child.GetWidth and child:GetWidth() or 0, child.GetHeight and child:GetHeight() or 0
-			local sizeOk = w > 25 and w < 100 and h > 25 and h < 100
-			if sizeOk and child:GetName() then
-				self:MakeMovable(child)
-			end
-		end
-		self:UpdateDraggables()
-	end
-	
-	function mod:ReleaseMovables()
-		for frame, on in pairs(movables) do
-			self:Unhook(frame, "OnDragStart")
-			self:Unhook(frame, "OnDragStop")
-			frame.sexyMapMovable = nil
-			movables[frame] = nil
-		end
-		lastChildCount = 0
-	end
-	
-	function mod:ReleaseDrag()
-		if moving then
-			finish(moving)
-		end
-	end
 end
