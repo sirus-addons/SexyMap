@@ -238,9 +238,23 @@ local function setPosition(entry, angle)
 	frame:SetPoint("CENTER", Minimap, "CENTER", x, y)
 end
 
+local function releaseIcon(entry)
+	if not entry or not entry.custom then return end
+	local handle = entry.handle
+	if not canManage(handle) or not handle.isMouseDown then return end
+	local name = entry.name:match("^LibDBIcon10_(.+)$")
+	local icons = name and LibStub("LibDBIcon-1.0", true)
+	if icons and type(icons.GetMinimapButton) == "function" and icons:GetMinimapButton(name) == handle
+		and handle.icon and type(handle.icon.UpdateCoord) == "function" then
+		handle.isMouseDown = false
+		handle.icon:UpdateCoord()
+	end
+end
+
 function mod:ReleaseDrag()
 	if not moving and not pressed then return end
 	local changed = moving and moving.custom
+	releaseIcon(moving or pressed)
 	if moving then parent:EnableFade() end
 	moving, pressed = nil, nil
 	dragFrame:SetScript("OnUpdate", nil)
@@ -291,6 +305,7 @@ local function stop(handle, ...)
 		entry.otherDrag = nil
 		return mod.hooks[handle].OnDragStop(handle, ...)
 	end
+	if entry ~= moving and entry ~= pressed then releaseIcon(entry) end
 	finish(handle)
 end
 
