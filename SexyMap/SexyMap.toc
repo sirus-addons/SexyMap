@@ -1,5 +1,5 @@
 ## Interface: 50400
-## X-SIRUS-VERSION: 1
+## X-SIRUS-VERSION: 2
 ## Title: SexyMap
 ## Notes: Spice up ye olde minimap with some sexytime options.
 ## Notes-zhCN: 热辣小地图和一些性感计时器选项。
